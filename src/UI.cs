@@ -591,6 +591,54 @@ namespace DownloadSearchAudio
         }
     }
 
+    internal sealed class CardToggleButton : RoundedButton
+    {
+        public const int HeaderHeight = 58;
+        private readonly string _cardTitle;
+        private readonly ToolTip _tip = new();
+
+        public CardToggleButton(string cardTitle, int cardWidth)
+        {
+            _cardTitle = cardTitle;
+            Font = Theme.Regular;
+            GlyphFont = Theme.GlyphSmall;
+            GlyphOnly = true;
+            TabStop = true;
+            ButtonStyle = StyleNeutral;
+            Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            SetBounds(cardWidth - 50, 14, 36, 30);
+            ShowExpanded(false);
+        }
+
+        public void ShowExpanded(bool expanded)
+        {
+            Glyph = expanded ? "\uE70E" : "\uE70D";
+            AccessibleName = (expanded ? "Collapse " : "Expand ") + _cardTitle;
+            Text = AccessibleName;
+            _tip.SetToolTip(this, AccessibleName);
+        }
+
+        protected override void OnPreviewKeyDown(PreviewKeyDownEventArgs e)
+        {
+            base.OnPreviewKeyDown(e);
+            if (e.KeyCode is Keys.Space or Keys.Enter) e.IsInputKey = true;
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode is not (Keys.Space or Keys.Enter)) return;
+            e.SuppressKeyPress = true;
+            OnClick(EventArgs.Empty);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _tip.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
     // Dark rounded input wrapping a borderless TextBox; optional left icon and
     // right inside-button (e.g. clipboard paste, clear query).
     public class InputBox : Panel

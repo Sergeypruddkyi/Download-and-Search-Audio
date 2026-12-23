@@ -10,14 +10,13 @@ namespace DownloadSearchAudio
 {
     internal sealed class AudioTrimmerCard : Card
     {
-        public const int CollapsedHeight = 58;
-        public const int ExpandedHeight = 330;
+        private const int ExpandedHeight = 330;
         private const AnchorStyles Stretch = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right;
         private const AnchorStyles AlignRight = AnchorStyles.Top | AnchorStyles.Right;
         private readonly AudioPreviewPlayer _player;
         private readonly Func<string> _defaultOpenFolder;
         private readonly Panel _body;
-        private readonly RoundedButton _toggle;
+        private readonly CardToggleButton _toggle;
         private readonly InputBox _path;
         private readonly RoundedButton _open;
         private readonly AudioWaveformView _waveView;
@@ -54,28 +53,15 @@ namespace DownloadSearchAudio
         {
             _player = player;
             _defaultOpenFolder = defaultOpenFolder;
-            Size = new Size(width, CollapsedHeight);
+            Size = new Size(width, CardToggleButton.HeaderHeight);
             MainForm.BuildCardHeader(this, "\uE8C6", "Audio Trimmer", "Select and save an audio fragment");
 
-            _toggle = MakeButton(this, "", width - 50, 14, 36, 30, anchor: AlignRight);
-            _toggle.GlyphFont = Theme.GlyphSmall;
-            _toggle.GlyphOnly = true;
-            _toggle.TabStop = true;
-            _toggle.PreviewKeyDown += (_, e) =>
-            {
-                if (e.KeyCode is Keys.Space or Keys.Enter) e.IsInputKey = true;
-            };
-            _toggle.KeyDown += (_, e) =>
-            {
-                if (e.KeyCode is not (Keys.Space or Keys.Enter)) return;
-                e.SuppressKeyPress = true;
-                Toggle();
-            };
+            _toggle = new CardToggleButton("Audio Trimmer", width);
             _toggle.Click += (_, _) => Toggle();
-            UpdateToggle();
+            Controls.Add(_toggle);
 
             _body = new Panel { Visible = false, BackColor = Theme.Card, Anchor = Stretch };
-            _body.SetBounds(0, CollapsedHeight, width, ExpandedHeight - CollapsedHeight);
+            _body.SetBounds(0, CardToggleButton.HeaderHeight, width, ExpandedHeight - CardToggleButton.HeaderHeight);
             Controls.Add(_body);
             _path = MakeInput(14, 0, width - 140, 30, "Source audio file", readOnly: true);
             _path.Anchor = Stretch;
@@ -178,20 +164,12 @@ namespace DownloadSearchAudio
         private void Toggle()
         {
             Expanded = !Expanded;
-            Height = Expanded ? ExpandedHeight : CollapsedHeight;
+            Height = Expanded ? ExpandedHeight : CardToggleButton.HeaderHeight;
             _body.Visible = Expanded;
-            UpdateToggle();
+            _toggle.ShowExpanded(Expanded);
             ExpandedChanged?.Invoke(Expanded);
             if (Expanded) StartLoading();
             else _ = StopAsync();
-        }
-
-        private void UpdateToggle()
-        {
-            _toggle.Glyph = Expanded ? "\uE70E" : "\uE70D";
-            _toggle.AccessibleName = Expanded ? "Collapse Audio Trimmer" : "Expand Audio Trimmer";
-            _toggle.Text = _toggle.AccessibleName;
-            _tips.SetToolTip(_toggle, _toggle.AccessibleName);
         }
 
         private void OpenFile()

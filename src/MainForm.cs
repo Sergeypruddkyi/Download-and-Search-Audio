@@ -13,13 +13,15 @@ namespace DownloadSearchAudio
     public class MainForm : Form
     {
         private const int DefaultW = 720;
-        private const int DefaultH = 676 + 12 + AudioTrimmerCard.CollapsedHeight;
         private const int DownloadCardH = 288;
         private const int SearchCardH = 300;
         private const int DownloadY = 8;
-        private const int SearchY = DownloadY + DownloadCardH + 12;
-        private const int TrimmerY = SearchY + SearchCardH + 12;
+        private const int CardGap = 12;
+        private const int CardsBottomPadding = 6;
+        private const int SearchY = DownloadY + DownloadCardH + CardGap;
         private const int StatusBarH = 26;
+        private const int CompactWindowHeight = DarkTitleBar.BarHeight + SearchY + CardToggleButton.HeaderHeight
+            + CardGap + CardToggleButton.HeaderHeight + CardsBottomPadding + StatusBarH;
         private const int PreviewButtonSize = 28;
         private const int PreviewButtonGap = 4;
         private const int PreviewRightPadding = 4;
@@ -28,10 +30,9 @@ namespace DownloadSearchAudio
 
         private DarkTitleBar _titleBar;
         private ChromePanel _content;
-        private Panel _cardsViewport;
+        private CardsViewport _cardsViewport;
         private Panel _cardsCanvas;
         private AudioTrimmerCard _trimmer;
-        private int _heightBeforeTrim;
         private bool _waitingForTrimClose;
         private Panel _statusBar;
         private Label _lblStatus;
@@ -66,6 +67,7 @@ namespace DownloadSearchAudio
         private bool YtBusy => _downloading || _checking || _cookieBusy || _updateBusy;
 
         private Card _pnlSearch;
+        private Panel _searchBody;
         private InputBox _inSearchFolder;
         private CheckBox _chkSubfolders;
         private InputBox _inQuery;
@@ -82,8 +84,8 @@ namespace DownloadSearchAudio
             FormBorderStyle = FormBorderStyle.None;
             BackColor = Theme.Back;
             DoubleBuffered = true;
-            MinimumSize = new Size(DefaultW, Math.Min(DefaultH, Screen.PrimaryScreen.WorkingArea.Height));
-            ClientSize = new Size(DefaultW, DefaultH);
+            MinimumSize = new Size(DefaultW, Math.Min(CompactWindowHeight, Screen.PrimaryScreen.WorkingArea.Height));
+            ClientSize = new Size(DefaultW, CompactWindowHeight);
 
             _settings.Load();
 
@@ -110,8 +112,8 @@ namespace DownloadSearchAudio
             {
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
-            _trimmer.Location = new Point(12, TrimmerY);
-            _trimmer.ExpandedChanged += ResizeForTrimmer;
+            _trimmer.Location = new Point(12, _pnlSearch.Bottom + CardGap);
+            _trimmer.ExpandedChanged += _ => ResizeForCard(_trimmer);
             _cardsCanvas.Controls.Add(_trimmer);
             LayoutCardsViewport();
             _audioPreview.PlaybackFailed += OnPreviewPlaybackFailed;
@@ -360,8 +362,16 @@ namespace DownloadSearchAudio
             ChromeApi.ChromeRect proposed = (ChromeApi.ChromeRect)Marshal.PtrToStructure(m.LParam, typeof(ChromeApi.ChromeRect));
             try
             {
-                Bounds = new Rectangle(proposed.Left, proposed.Top,
+                Rectangle bounds = new Rectangle(proposed.Left, proposed.Top,
                     proposed.Right - proposed.Left, proposed.Bottom - proposed.Top);
+                if (WindowState == FormWindowState.Normal)
+                {
+                    Rectangle area = Screen.FromRectangle(bounds).WorkingArea;
+                    MinimumSize = new Size(DefaultW, Math.Min(CompactWindowHeight, area.Height));
+                    FitWindowHeight(bounds, area);
+                }
+                else Bounds = bounds;
+                LayoutCardsViewport();
             }
             catch { }
             m.Result = IntPtr.Zero;
@@ -440,36 +450,38 @@ namespace DownloadSearchAudio
 
         private void BuildCardsViewport()
         {
-            _cardsViewport = new ChromePanel(this) { BackColor = Theme.Back, AutoScroll = true, Dock = DockStyle.Fill };
-            _cardsCanvas = new ChromePanel(this) { BackColor = Theme.Back, Size = new Size(DefaultW, 0) };
-            _cardsViewport.Controls.Add(_cardsCanvas);
+            _cardsViewport = new CardsViewport(this, DefaultW) { Dock = DockStyle.Fill };
+            _cardsCanvas = _cardsViewport.Canvas;
             _content.Controls.Add(_cardsViewport);
             _cardsViewport.BringToFront();
-            _cardsViewport.Resize += (_, _) => LayoutCardsViewport();
         }
 
         private void LayoutCardsViewport()
         {
-            int height = TrimmerY + (_trimmer?.Height ?? AudioTrimmerCard.CollapsedHeight) + 6;
-            _cardsViewport.AutoScrollMinSize = new Size(0, height);
-            _cardsCanvas.Size = new Size(_cardsViewport.ClientSize.Width, height);
+            if (_trimmer == null) return;
+            _trimmer.Top = _pnlSearch.Bottom + CardGap;
+            _cardsViewport.SetContentHeight(_trimmer.Bottom + CardsBottomPadding);
         }
 
-        private void ResizeForTrimmer(bool expanded)
+        private void ResizeForCard(Card card)
         {
             if (WindowState == FormWindowState.Normal)
             {
                 Rectangle area = Screen.FromControl(this).WorkingArea;
-                MinimumSize = new Size(DefaultW, Math.Min(DefaultH, area.Height));
-                if (expanded) _heightBeforeTrim = Height;
-                int desired = expanded ? Math.Max(Height, DefaultH + AudioTrimmerCard.ExpandedHeight - AudioTrimmerCard.CollapsedHeight)
-                    : Math.Max(MinimumSize.Height, _heightBeforeTrim);
-                int height = Math.Min(desired, area.Height);
-                int bottom = Math.Clamp(Bottom, area.Top + height, area.Bottom);
-                SetBounds(Left, bottom - height, Width, height);
+                MinimumSize = new Size(DefaultW, Math.Min(CompactWindowHeight, area.Height));
+                int desired = _titleBar.Height + _statusBar.Height + _pnlSearch.Bottom + CardGap
+                    + _trimmer.Height + CardsBottomPadding;
+                FitWindowHeight(new Rectangle(Left, Bottom - desired, Width, desired), area);
             }
             LayoutCardsViewport();
-            _cardsViewport.AutoScrollPosition = new Point(0, expanded ? Math.Max(0, _cardsCanvas.Height - _cardsViewport.ClientSize.Height) : 0);
+            _cardsViewport.RevealBottom(card.Bottom + CardsBottomPadding);
+        }
+
+        private void FitWindowHeight(Rectangle bounds, Rectangle area)
+        {
+            int height = Math.Min(bounds.Height, area.Height);
+            int bottom = Math.Clamp(bounds.Bottom, area.Top + height, area.Bottom);
+            SetBounds(bounds.Left, bottom - height, bounds.Width, height);
         }
 
         // ---------- card 1: Download Audio ----------
@@ -1289,18 +1301,34 @@ namespace DownloadSearchAudio
 
         private void BuildSearchCard()
         {
+            const int headerHeight = CardToggleButton.HeaderHeight;
             _pnlSearch = new Card();
-            _pnlSearch.SetBounds(12, SearchY, DefaultW - 24, SearchCardH);
+            _pnlSearch.SetBounds(12, SearchY, DefaultW - 24, headerHeight);
             _pnlSearch.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             _cardsCanvas.Controls.Add(_pnlSearch);
             int w = _pnlSearch.Width;
 
             BuildCardHeader(_pnlSearch, ((char)0xE721).ToString(), "Music Search", "Find an audio file by name");
 
-            Label lblFolder = MakeDimLabel("Search folder", 14, 62, 100);
+            CardToggleButton toggle = new CardToggleButton("Music Search", w);
+            toggle.Click += (_, _) =>
+            {
+                bool expanded = _pnlSearch.Height == headerHeight;
+                _pnlSearch.Height = expanded ? SearchCardH : headerHeight;
+                _searchBody.Visible = expanded;
+                toggle.ShowExpanded(expanded);
+                ResizeForCard(_pnlSearch);
+            };
+            _pnlSearch.Controls.Add(toggle);
+
+            _searchBody = new Panel { Visible = false, BackColor = Color.Transparent, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            _searchBody.SetBounds(0, headerHeight, w, SearchCardH - headerHeight);
+            _pnlSearch.Controls.Add(_searchBody);
+
+            Label lblFolder = MakeDimLabel("Search folder", 14, 62 - headerHeight, 100);
             lblFolder.TextAlign = ContentAlignment.MiddleLeft;
             lblFolder.Height = 32;
-            _pnlSearch.Controls.Add(lblFolder);
+            _searchBody.Controls.Add(lblFolder);
 
             _chkSubfolders = new CheckBox();
             _chkSubfolders.Text = "Include subfolders";
@@ -1308,42 +1336,42 @@ namespace DownloadSearchAudio
             _chkSubfolders.ForeColor = Theme.Light;
             _chkSubfolders.AutoSize = false;
             _chkSubfolders.Checked = true;
-            _chkSubfolders.SetBounds(w - 14 - 148, 66, 148, 24);
+            _chkSubfolders.SetBounds(w - 14 - 148, 66 - headerHeight, 148, 24);
             _chkSubfolders.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _chkSubfolders.CheckedChanged += delegate { SaveSettings(); };
-            _pnlSearch.Controls.Add(_chkSubfolders);
+            _searchBody.Controls.Add(_chkSubfolders);
 
             RoundedButton btnChange = new RoundedButton();
             btnChange.Text = "Change...";
             btnChange.ButtonStyle = RoundedButton.StyleNeutral;
             btnChange.Font = Theme.Regular;
-            btnChange.SetBounds(w - 14 - 148 - 8 - 96, 62, 96, 32);
+            btnChange.SetBounds(w - 14 - 148 - 8 - 96, 62 - headerHeight, 96, 32);
             btnChange.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnChange.Click += delegate { BrowseSearchFolder(); };
-            _pnlSearch.Controls.Add(btnChange);
+            _searchBody.Controls.Add(btnChange);
 
             _inSearchFolder = new InputBox();
             _inSearchFolder.LeftImage = FolderIconResource.Small;
-            _inSearchFolder.SetBounds(118, 62, btnChange.Left - 10 - 118, 32);
+            _inSearchFolder.SetBounds(118, 62 - headerHeight, btnChange.Left - 10 - 118, 32);
             _inSearchFolder.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             _inSearchFolder.Inner.PlaceholderText = "No folder selected";
             _inSearchFolder.Inner.ReadOnly = true;
             _inSearchFolder.Inner.Cursor = Cursors.Hand;
             _inSearchFolder.Inner.Click += delegate { BrowseSearchFolder(); };
-            _pnlSearch.Controls.Add(_inSearchFolder);
+            _searchBody.Controls.Add(_inSearchFolder);
 
             _btnSearch = new RoundedButton();
             _btnSearch.Text = "Search";
             _btnSearch.ButtonStyle = RoundedButton.StyleGreen;
             _btnSearch.Font = Theme.RegularBold;
-            _btnSearch.SetBounds(w - 14 - 120, 102, 120, 32);
+            _btnSearch.SetBounds(w - 14 - 120, 102 - headerHeight, 120, 32);
             _btnSearch.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnSearch.Click += OnSearchClick;
-            _pnlSearch.Controls.Add(_btnSearch);
+            _searchBody.Controls.Add(_btnSearch);
 
             _inQuery = new InputBox();
             _inQuery.LeftGlyph = ((char)0xE721).ToString();
-            _inQuery.SetBounds(14, 102, _btnSearch.Left - 10 - 14, 32);
+            _inQuery.SetBounds(14, 102 - headerHeight, _btnSearch.Left - 10 - 14, 32);
             _inQuery.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             _inQuery.Inner.PlaceholderText = "Enter a file name or part of it...";
             _inQuery.Inner.KeyDown += delegate(object sender, KeyEventArgs e)
@@ -1353,7 +1381,7 @@ namespace DownloadSearchAudio
                 e.SuppressKeyPress = true;
                 OnSearchClick(_btnSearch, EventArgs.Empty);
             };
-            _pnlSearch.Controls.Add(_inQuery);
+            _searchBody.Controls.Add(_inQuery);
 
             string[] headers = { "Title", "Extension", "Size", "Path", "Duration" };
             int rowWidth = w - 28 - SystemInformation.VerticalScrollBarWidth;
@@ -1369,16 +1397,16 @@ namespace DownloadSearchAudio
                 header.BackColor = Theme.Card;
                 header.TextAlign = ContentAlignment.MiddleLeft;
                 header.AutoEllipsis = true;
-                header.SetBounds(columnX + 6, 140, columnWidths[i] - 12, 16);
-                _pnlSearch.Controls.Add(header);
+                header.SetBounds(columnX + 6, 140 - headerHeight, columnWidths[i] - 12, 16);
+                _searchBody.Controls.Add(header);
                 _searchResultHeaders[i] = header;
                 columnX += columnWidths[i];
             }
 
             _searchResult = new SearchResultsViewport();
-            _searchResult.SetBounds(14, 156, w - 28, 136);
+            _searchResult.SetBounds(14, 156 - headerHeight, w - 28, 136);
             _searchResult.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            _pnlSearch.Controls.Add(_searchResult);
+            _searchBody.Controls.Add(_searchResult);
 
             _searchStatus = new Label();
             _searchStatus.Font = Theme.Regular;

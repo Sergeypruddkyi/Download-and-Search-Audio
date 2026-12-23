@@ -170,6 +170,121 @@ namespace DownloadSearchAudio
         }
     }
 
+    internal sealed class CardsViewport : ChromePanel
+    {
+        private const int GutterWidth = 22;
+        private int _contentHeight;
+        private int _offset;
+        private int? _dragOffset;
+
+        public CardsViewport(Form owner, int initialWidth) : base(owner)
+        {
+            BackColor = Theme.Back;
+            DoubleBuffered = true;
+            Canvas = new ChromePanel(owner) { BackColor = Theme.Back, Size = new Size(initialWidth, 0) };
+            Controls.Add(Canvas);
+        }
+
+        public Panel Canvas { get; }
+        private int MaxOffset => Math.Max(0, _contentHeight - ClientSize.Height);
+
+        public void SetContentHeight(int height)
+        {
+            _contentHeight = height;
+            ScrollTo(_offset);
+        }
+
+        public void RevealBottom(int bottom)
+        {
+            ScrollTo(bottom - ClientSize.Height);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (Canvas != null) ScrollTo(_offset);
+        }
+
+        private void ScrollTo(int offset)
+        {
+            int gutter = MaxOffset > 0 ? GutterWidth : 0;
+            _offset = Math.Clamp(offset, 0, MaxOffset);
+            Canvas.SetBounds(0, -_offset, Math.Max(0, ClientSize.Width - gutter), _contentHeight);
+            Invalidate();
+        }
+
+        private Rectangle Track => new Rectangle(ClientSize.Width - 16, 6, 6, Math.Max(0, ClientSize.Height - 12));
+
+        private Rectangle Thumb(Rectangle track)
+        {
+            int height = Math.Min(track.Height, Math.Max(18, (int)((long)track.Height * ClientSize.Height / _contentHeight)));
+            int y = track.Top + (int)((long)(track.Height - height) * _offset / MaxOffset);
+            return new Rectangle(track.X, y, track.Width, height);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Rectangle track = Track;
+            if (MaxOffset == 0 || track.Height == 0) return;
+            using var trackBrush = new SolidBrush(Theme.Input);
+            using var thumbBrush = new SolidBrush(Theme.Dim);
+            using var trackPath = UiGraphics.RoundedRect(track, 3);
+            using var thumbPath = UiGraphics.RoundedRect(Thumb(track), 3);
+            e.Graphics.FillPath(trackBrush, trackPath);
+            e.Graphics.FillPath(thumbBrush, thumbPath);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (MaxOffset == 0)
+            {
+                base.OnMouseWheel(e);
+                return;
+            }
+            int lines = SystemInformation.MouseWheelScrollLines;
+            int step = lines < 0 ? ClientSize.Height : 32 * lines;
+            ScrollTo(_offset - e.Delta * step / 120);
+            if (e is HandledMouseEventArgs handled) handled.Handled = true;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left || MaxOffset == 0 || e.X < Canvas.Width) return;
+            Rectangle thumb = Thumb(Track);
+            _dragOffset = e.Y >= thumb.Top && e.Y < thumb.Bottom ? e.Y - thumb.Top : thumb.Height / 2;
+            Capture = true;
+            DragThumb(e.Y);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_dragOffset.HasValue) DragThumb(e.Y);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left && _dragOffset.HasValue) Capture = false;
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture) _dragOffset = null;
+        }
+
+        private void DragThumb(int mouseY)
+        {
+            if (MaxOffset == 0) return;
+            Rectangle track = Track;
+            int range = track.Height - Thumb(track).Height;
+            if (range > 0) ScrollTo((int)((long)(mouseY - track.Top - _dragOffset.Value) * MaxOffset / range));
+        }
+    }
+
     public class DarkTitleBar : Panel
     {
         public const int BarHeight = 36;
