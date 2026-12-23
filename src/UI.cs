@@ -456,6 +456,8 @@ namespace DownloadSearchAudio
         private Image _glyphImage;
         private Color _foreOverride = Color.Empty;
 
+        public bool GlyphOnly { get; set; }
+
         public RoundedButton()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
@@ -558,7 +560,7 @@ namespace DownloadSearchAudio
                 glyphW = _glyphImage.Width;
             else if (_glyph.Length > 0)
                 glyphW = TextRenderer.MeasureText(e.Graphics, _glyph, _glyphFont, Size.Empty, TextFormatFlags.NoPadding).Width;
-            string text = Text ?? "";
+            string text = GlyphOnly ? "" : Text ?? "";
             Size ts = text.Length > 0
                 ? TextRenderer.MeasureText(e.Graphics, text, Font, Size.Empty, TextFormatFlags.NoPadding)
                 : Size.Empty;
@@ -854,6 +856,9 @@ namespace DownloadSearchAudio
                 if (_popup == popup) _popup = null;
             };
             Point screen = PointToScreen(new Point(0, Height));
+            Rectangle workArea = Screen.FromControl(this).WorkingArea;
+            if (screen.Y + popup.PopupSize.Height > workArea.Bottom)
+                screen.Y = Math.Max(workArea.Top, PointToScreen(Point.Empty).Y - popup.PopupSize.Height);
             popup.StartPosition = FormStartPosition.Manual;
             popup.Bounds = new Rectangle(screen, popup.PopupSize);
             popup.Show(this);

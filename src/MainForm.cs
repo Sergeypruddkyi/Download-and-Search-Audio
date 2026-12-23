@@ -10,20 +10,15 @@ using System.Windows.Forms;
 
 namespace DownloadSearchAudio
 {
-    // Main window: dark UI with Download Audio / Music Search
-    // cards and a status bar. Stage 1 is the UI skeleton: real window chrome,
-    // real dialogs/settings where wired, honest disabled/empty states for the
-    // not-yet-implemented download/search/trim actions (Stage 2+).
-    // Narrow compact layout: 720x864 window (user feedback 2026-10-26: the
-    // window was too wide and the URL/path fields dominated it).
     public class MainForm : Form
     {
         private const int DefaultW = 720;
-        private const int DefaultH = 676;
+        private const int DefaultH = 676 + 12 + AudioTrimmerCard.CollapsedHeight;
         private const int DownloadCardH = 288;
         private const int SearchCardH = 300;
         private const int DownloadY = 8;
         private const int SearchY = DownloadY + DownloadCardH + 12;
+        private const int TrimmerY = SearchY + SearchCardH + 12;
         private const int StatusBarH = 26;
         private const int PreviewButtonSize = 28;
         private const int PreviewButtonGap = 4;
@@ -33,6 +28,11 @@ namespace DownloadSearchAudio
 
         private DarkTitleBar _titleBar;
         private ChromePanel _content;
+        private Panel _cardsViewport;
+        private Panel _cardsCanvas;
+        private AudioTrimmerCard _trimmer;
+        private int _heightBeforeTrim;
+        private bool _waitingForTrimClose;
         private Panel _statusBar;
         private Label _lblStatus;
         private Label _lblStatusRight;
@@ -59,6 +59,11 @@ namespace DownloadSearchAudio
         private DateTime _downloadStartUtc;
         private StagedCookieFile _stagedCookie; // jar copy used by THIS attempt
         private RoundedButton _btnCookies;
+        private RoundedButton _btnCheckUpdate;
+        private Label _lblYtVersion;
+        private bool _readingYtVersion;
+        private bool _updateBusy;
+        private bool YtBusy => _downloading || _checking || _cookieBusy || _updateBusy;
 
         private Card _pnlSearch;
         private InputBox _inSearchFolder;
@@ -77,7 +82,7 @@ namespace DownloadSearchAudio
             FormBorderStyle = FormBorderStyle.None;
             BackColor = Theme.Back;
             DoubleBuffered = true;
-            MinimumSize = new Size(DefaultW, DefaultH);
+            MinimumSize = new Size(DefaultW, Math.Min(DefaultH, Screen.PrimaryScreen.WorkingArea.Height));
             ClientSize = new Size(DefaultW, DefaultH);
 
             _settings.Load();
@@ -98,8 +103,17 @@ namespace DownloadSearchAudio
             _content.BringToFront();
 
             BuildStatusBar();
+            BuildCardsViewport();
             BuildDownloadCard();
             BuildSearchCard();
+            _trimmer = new AudioTrimmerCard(_audioPreview, DefaultW - 24, () => _inSaveTo.Inner.Text)
+            {
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            _trimmer.Location = new Point(12, TrimmerY);
+            _trimmer.ExpandedChanged += ResizeForTrimmer;
+            _cardsCanvas.Controls.Add(_trimmer);
+            LayoutCardsViewport();
             _audioPreview.PlaybackFailed += OnPreviewPlaybackFailed;
             _audioPreview.PlaybackChanged += OnPreviewPlaybackChanged;
 
@@ -131,6 +145,7 @@ namespace DownloadSearchAudio
         private void PositionInitial()
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            if (Height > wa.Height) Height = wa.Height;
             int x = wa.Right - Width - Math.Max(16, (wa.Width - Width) / 6);
             int y = wa.Bottom - Height - 16;
             if (y < wa.Top) y = wa.Top;
@@ -157,10 +172,26 @@ namespace DownloadSearchAudio
             t.ScrollToCaret();
         }
 
-        protected override void OnShown(EventArgs e)
+        protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
             Activate();
+            _readingYtVersion = true;
+            RefreshYtButtons();
+            try
+            {
+                using var useLock = AppPaths.OpenYtLock(FileShare.ReadWrite);
+                ShowYtVersion(await YtDlpUpdater.ReadVersionAsync(AppPaths.YtExe));
+            }
+            catch (Exception)
+            {
+                ShowYtVersion(null);
+            }
+            finally
+            {
+                _readingYtVersion = false;
+                RefreshYtButtons();
+            }
         }
 
         private void ApplyChromeStyles()
@@ -209,11 +240,16 @@ namespace DownloadSearchAudio
             _settings.Save();
         }
 
-        protected override void OnFormClosing(FormClosingEventArgs e)
+        protected override async void OnFormClosing(FormClosingEventArgs e)
         {
+            if (_updateBusy || _readingYtVersion || _waitingForTrimClose)
+            {
+                e.Cancel = true;
+                return;
+            }
             // A running download is canceled with the window; the user decides
             // via the standard confirm dialog.
-            if (_downloading && e.CloseReason == CloseReason.UserClosing)
+            if (_downloading && !_trimmer.ShuttingDown && e.CloseReason == CloseReason.UserClosing)
             {
                 DialogResult r = MessageBox.Show(this,
                     "A download is in progress. Cancel it and close?",
@@ -225,6 +261,22 @@ namespace DownloadSearchAudio
                 }
                 _cancelRequested = true;
                 YtDlpRunner.KillTree(_ytProc);
+            }
+            if (!_trimmer.ShuttingDown)
+            {
+                Task shutdown = _trimmer.ShutdownAsync();
+                if (!shutdown.IsCompleted)
+                {
+                    e.Cancel = true;
+                    _waitingForTrimClose = true;
+                    try { await shutdown; }
+                    finally
+                    {
+                        _waitingForTrimClose = false;
+                        BeginInvoke(Close);
+                    }
+                    return;
+                }
             }
             SaveSettings();
             base.OnFormClosing(e);
@@ -355,7 +407,7 @@ namespace DownloadSearchAudio
 
         // ---------- card headers (shared pattern) ----------
 
-        private static void BuildCardHeader(Card card, string glyph, string title, string subtitle)
+        internal static void BuildCardHeader(Card card, string glyph, string title, string subtitle, int subtitleWidth = 460)
         {
             IconChip chip = new IconChip(glyph);
             chip.Location = new Point(14, 12);
@@ -365,14 +417,14 @@ namespace DownloadSearchAudio
             t.Text = title;
             t.Font = Theme.CardTitle;
             t.ForeColor = Theme.Light;
-            t.SetBounds(62, 10, 340, 24);
+            t.SetBounds(62, 10, Math.Min(340, subtitleWidth), 24);
             card.Controls.Add(t);
 
             Label s = new Label();
             s.Text = subtitle;
             s.Font = Theme.CardSubtitle;
             s.ForeColor = Theme.Dim;
-            s.SetBounds(62, 36, 460, 18);
+            s.SetBounds(62, 36, subtitleWidth, 18);
             card.Controls.Add(s);
         }
 
@@ -386,6 +438,40 @@ namespace DownloadSearchAudio
             return l;
         }
 
+        private void BuildCardsViewport()
+        {
+            _cardsViewport = new ChromePanel(this) { BackColor = Theme.Back, AutoScroll = true, Dock = DockStyle.Fill };
+            _cardsCanvas = new ChromePanel(this) { BackColor = Theme.Back, Size = new Size(DefaultW, 0) };
+            _cardsViewport.Controls.Add(_cardsCanvas);
+            _content.Controls.Add(_cardsViewport);
+            _cardsViewport.BringToFront();
+            _cardsViewport.Resize += (_, _) => LayoutCardsViewport();
+        }
+
+        private void LayoutCardsViewport()
+        {
+            int height = TrimmerY + (_trimmer?.Height ?? AudioTrimmerCard.CollapsedHeight) + 6;
+            _cardsViewport.AutoScrollMinSize = new Size(0, height);
+            _cardsCanvas.Size = new Size(_cardsViewport.ClientSize.Width, height);
+        }
+
+        private void ResizeForTrimmer(bool expanded)
+        {
+            if (WindowState == FormWindowState.Normal)
+            {
+                Rectangle area = Screen.FromControl(this).WorkingArea;
+                MinimumSize = new Size(DefaultW, Math.Min(DefaultH, area.Height));
+                if (expanded) _heightBeforeTrim = Height;
+                int desired = expanded ? Math.Max(Height, DefaultH + AudioTrimmerCard.ExpandedHeight - AudioTrimmerCard.CollapsedHeight)
+                    : Math.Max(MinimumSize.Height, _heightBeforeTrim);
+                int height = Math.Min(desired, area.Height);
+                int bottom = Math.Clamp(Bottom, area.Top + height, area.Bottom);
+                SetBounds(Left, bottom - height, Width, height);
+            }
+            LayoutCardsViewport();
+            _cardsViewport.AutoScrollPosition = new Point(0, expanded ? Math.Max(0, _cardsCanvas.Height - _cardsViewport.ClientSize.Height) : 0);
+        }
+
         // ---------- card 1: Download Audio ----------
 
         private void BuildDownloadCard()
@@ -393,10 +479,10 @@ namespace DownloadSearchAudio
             _pnlDownload = new Card();
             _pnlDownload.SetBounds(12, DownloadY, DefaultW - 24, DownloadCardH);
             _pnlDownload.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            _content.Controls.Add(_pnlDownload);
+            _cardsCanvas.Controls.Add(_pnlDownload);
             int w = _pnlDownload.Width;
 
-            BuildCardHeader(_pnlDownload, "\uE896", "Download Audio", "Download music from YouTube (audio only)");
+            BuildCardHeader(_pnlDownload, "\uE896", "Download Audio", "Download music from YouTube (audio only)", 320);
 
             // Cookie management entry (adapted from the source project's
             // "Cookies..." button): opens the jar state dialog, from which the
@@ -410,6 +496,21 @@ namespace DownloadSearchAudio
             _btnCookies.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnCookies.Click += delegate { OnCookiesClick(); };
             _pnlDownload.Controls.Add(_btnCookies);
+
+            _btnCheckUpdate = new RoundedButton();
+            _btnCheckUpdate.Text = "Check for yt-dlp Update";
+            _btnCheckUpdate.ButtonStyle = RoundedButton.StyleNeutral;
+            _btnCheckUpdate.Font = Theme.Small;
+            _btnCheckUpdate.SetBounds(w - 292, 14, 168, 27);
+            _btnCheckUpdate.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnCheckUpdate.Click += async delegate { await CheckForYtUpdateAsync(); };
+            _pnlDownload.Controls.Add(_btnCheckUpdate);
+
+            _lblYtVersion = MakeDimLabel("yt-dlp: detecting version...", w - 284, 126, 270);
+            _lblYtVersion.Font = Theme.Small;
+            _lblYtVersion.TextAlign = ContentAlignment.MiddleRight;
+            _lblYtVersion.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _pnlDownload.Controls.Add(_lblYtVersion);
 
             _pnlDownload.Controls.Add(MakeDimLabel("YouTube URL", 14, 60, 200));
 
@@ -593,11 +694,81 @@ namespace DownloadSearchAudio
             }
         }
 
+        // ---------- yt-dlp updates ----------
+
+        private void RefreshYtButtons()
+        {
+            _btnDownload.Enabled = !YtBusy;
+            _btnCookies.Enabled = !YtBusy;
+            _btnCheckUpdate.Enabled = !YtBusy && !_readingYtVersion;
+        }
+
+        private void ShowYtVersion(string version)
+        {
+            _lblYtVersion.Text = version == null ? "yt-dlp: version unavailable" : "yt-dlp " + version;
+        }
+
+        private void SetUpdateStatus(string text, Color color)
+        {
+            _lblDlStatus.Text = text;
+            _lblDlStatus.ForeColor = color;
+            SetStatus(text);
+        }
+
+        private async Task CheckForYtUpdateAsync()
+        {
+            if (YtBusy || _readingYtVersion) return;
+
+            _updateBusy = true;
+            RefreshYtButtons();
+            bool installing = false;
+            try
+            {
+                using var updateLock = AppPaths.OpenYtLock(FileShare.None);
+                SetUpdateStatus("Checking for yt-dlp updates (" + YtDlpUpdater.Channel + ")...", Theme.Dim);
+                string installed = await YtDlpUpdater.ReadVersionAsync(AppPaths.YtExe);
+                ShowYtVersion(installed);
+                string latest = await YtDlpUpdater.GetLatestVersionAsync();
+                if (YtDlpUpdater.ParseVersion(installed) >= YtDlpUpdater.ParseVersion(latest))
+                {
+                    SetUpdateStatus("yt-dlp is up to date (" + YtDlpUpdater.Channel + " " + latest + ").", Theme.Green);
+                    return;
+                }
+
+                if (!DarkDialog.ConfirmUpdate(this, installed, latest, YtDlpUpdater.Channel))
+                {
+                    SetUpdateStatus("yt-dlp update canceled.", Theme.Dim);
+                    return;
+                }
+
+                installing = true;
+                var progress = new Progress<string>(text =>
+                {
+                    if (_updateBusy) SetUpdateStatus(text, Theme.Dim);
+                });
+                await YtDlpUpdater.InstallAsync(latest, progress);
+                ShowYtVersion(latest);
+                SetUpdateStatus("yt-dlp updated from " + installed + " to " + latest + ".", Theme.Green);
+            }
+            catch (Exception ex)
+            {
+                string title = installing ? "yt-dlp update failed" : "yt-dlp update check failed";
+                SetUpdateStatus(title + ".", Theme.Red);
+                string detail = DiagnosticSanitizer.Sanitize(ex.Message);
+                DarkDialog.ShowInfo(this, title, detail, null);
+            }
+            finally
+            {
+                _updateBusy = false;
+                RefreshYtButtons();
+            }
+        }
+
         // ---------- cookies (adapted from YouTubeDownloader-Net10) ----------
 
         private void OnCookiesClick()
         {
-            if (_downloading || _checking || _cookieBusy)
+            if (YtBusy)
             {
                 SetStatus("Wait until the current download or check finishes.");
                 return;
@@ -630,7 +801,7 @@ namespace DownloadSearchAudio
             if (key == null) return;
 
             _cookieBusy = true;
-            _btnCookies.Enabled = false;
+            RefreshYtButtons();
             SetStatus("Saving YouTube cookies from " + BrowserCookies.DisplayForKey(key) + "...");
             _lblDlStatus.ForeColor = Theme.Dim;
             _lblDlStatus.Text = "Saving YouTube cookies from " + BrowserCookies.DisplayForKey(key) + "...";
@@ -640,7 +811,7 @@ namespace DownloadSearchAudio
             {
                 _cookieBusy = false;
                 if (IsDisposed) return;
-                _btnCookies.Enabled = true;
+                RefreshYtButtons();
                 _lblDlStatus.ForeColor = Theme.Dim;
                 CookiePrepareResult r = (t.IsFaulted || t.Result == null) ? null : t.Result;
                 if (r != null && r.Success)
@@ -686,8 +857,7 @@ namespace DownloadSearchAudio
 
         private void OnDownloadClick(object sender, EventArgs e)
         {
-            if (_downloading) return;
-            if (_checking) return;
+            if (YtBusy) return;
 
             // 1. Tools must be present next to the EXE.
             string missing = AppPaths.MissingCoreComponent();
@@ -737,10 +907,9 @@ namespace DownloadSearchAudio
             // 4. Probe the video title WITHOUT downloading (yt-dlp --print).
             AudioOutputMode mode = _cboFormat.SelectedIndex == 0 ? AudioOutputMode.Mp3 : AudioOutputMode.Original;
             _checking = true;
-            _btnDownload.Enabled = false;
+            RefreshYtButtons();
             _btnDownload.Text = "Checking...";
             _btnCancelDownload.Enabled = false;
-            _btnCookies.Enabled = false;
             SetStatus("Getting video info...");
             _lblDlStatus.Text = "Getting video info...";
 
@@ -755,13 +924,12 @@ namespace DownloadSearchAudio
             {
                 var probe = t.Result;
                 _checking = false;
-                _btnCookies.Enabled = true;
                 if (IsDisposed) return;
+                RefreshYtButtons();
 
                 if (!probe.ok)
                 {
                     EngineFailureKind kind = YtDlpRunner.Classify(probe.output);
-                    _btnDownload.Enabled = true;
                     _btnDownload.Text = "Download";
                     _lblDlStatus.ForeColor = Theme.Red;
                     _lblDlStatus.Text = "Could not get the video title. Download is not started.";
@@ -782,7 +950,6 @@ namespace DownloadSearchAudio
                         ErrorDetailLines(probe.output));
                     return;
                 }
-                _btnDownload.Enabled = true;
                 _btnDownload.Text = "Download";
                 _lblDlStatus.ForeColor = Theme.Dim;
 
@@ -877,10 +1044,9 @@ namespace DownloadSearchAudio
         private void RunDownloadAttempt(string url, string folder, AudioOutputMode mode, string title, string cookieFile)
         {
             _downloading = true;
+            RefreshYtButtons();
             _btnDownload.Text = "Downloading...";
-            _btnDownload.Enabled = false;
             _btnCancelDownload.Enabled = true;
-            _btnCookies.Enabled = false;
 
             string[] args = YtDlpRunner.AudioDownloadArgs(folder, url, mode);
             if (!string.IsNullOrEmpty(cookieFile)) args = YtDlpRunner.WithCookies(args, cookieFile);
@@ -891,10 +1057,9 @@ namespace DownloadSearchAudio
                     _downloading = false;
                     _ytProc = null;
                     DisposeStagedCookie();
-                    _btnCookies.Enabled = true;
                     if (IsDisposed) return;
+                    RefreshYtButtons();
                     _btnDownload.Text = "Download";
-                    _btnDownload.Enabled = true;
                     _btnCancelDownload.Enabled = false;
                     if (t.IsFaulted)
                     {
@@ -986,6 +1151,7 @@ namespace DownloadSearchAudio
                     _lblDlStatus.ForeColor = Theme.GreenText;
                     _lblDlStatus.Text = "Saved: " + Path.GetFileName(finalPath);
                     SetStatus("Saved: " + finalPath);
+                    _trimmer.OfferDownloadedFile(finalPath);
                     return;
                 }
                 _lblDlStatus.ForeColor = Theme.Red;
@@ -1126,7 +1292,7 @@ namespace DownloadSearchAudio
             _pnlSearch = new Card();
             _pnlSearch.SetBounds(12, SearchY, DefaultW - 24, SearchCardH);
             _pnlSearch.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            _content.Controls.Add(_pnlSearch);
+            _cardsCanvas.Controls.Add(_pnlSearch);
             int w = _pnlSearch.Width;
 
             BuildCardHeader(_pnlSearch, ((char)0xE721).ToString(), "Music Search", "Find an audio file by name");
@@ -1475,6 +1641,7 @@ namespace DownloadSearchAudio
 
         private async void PlayAudioPreview(string path)
         {
+            _trimmer.MarkPlaybackInterrupted();
             await _audioPreview.PlayAsync(path);
         }
 

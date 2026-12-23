@@ -14,7 +14,8 @@ namespace DownloadSearchAudio
         {
         }
 
-        private DarkDialog(string title, string message, string[] detailLines, string okText, bool plainTextDetails)
+        private DarkDialog(string title, string message, string[] detailLines, string okText, bool plainTextDetails,
+            bool confirm = false)
         {
             Text = title;
             FormBorderStyle = FormBorderStyle.None;
@@ -89,8 +90,24 @@ namespace DownloadSearchAudio
             ok.ButtonStyle = RoundedButton.StyleGreen;
             ok.Font = Theme.RegularBold;
             ok.SetBounds(w - 18 - 110, y + 6, 110, 34);
-            ok.Click += delegate { Close(); };
+            ok.Click += delegate
+            {
+                if (confirm) DialogResult = DialogResult.OK;
+                else Close();
+            };
             Controls.Add(ok);
+
+            if (confirm)
+            {
+                RoundedButton cancel = new RoundedButton();
+                cancel.Text = "Cancel";
+                cancel.ButtonStyle = RoundedButton.StyleNeutral;
+                cancel.Font = Theme.Regular;
+                cancel.SetBounds(ok.Left - 120, ok.Top, 110, 34);
+                cancel.Click += delegate { DialogResult = DialogResult.Cancel; };
+                Controls.Add(cancel);
+                ActiveControl = cancel;
+            }
 
             KeyPreview = true;
             KeyDown += delegate(object s, KeyEventArgs e)
@@ -135,6 +152,22 @@ namespace DownloadSearchAudio
                 "A file with this name already exists in the save folder, so the download was stopped.\n\nExisting file(s):",
                 existingPaths, "OK", true))
                 dlg.ShowDialog(owner);
+        }
+
+        public static bool ConfirmUpdate(IWin32Window owner, string installed, string latest, string channel)
+        {
+            using var dialog = new DarkDialog("yt-dlp update available",
+                $"Installed version: {installed}\nLatest {channel} version: {latest}\n\nDownload and install this update?",
+                null, "Update", false, confirm: true);
+            return dialog.ShowDialog(owner) == DialogResult.OK;
+        }
+
+        public static bool ConfirmTrimSource(IWin32Window owner, string fileName)
+        {
+            using var dialog = new DarkDialog("Use downloaded audio?",
+                "Replace the current file and selection in Audio Trimmer with " + fileName + "?",
+                null, "Use Download", false, confirm: true);
+            return dialog.ShowDialog(owner) == DialogResult.OK;
         }
     }
 }

@@ -10,8 +10,11 @@ namespace DownloadSearchAudio
         private sealed class Session
         {
             public string Path;
-            public AudioFileReader Reader;
-            public WaveOut Output;
+            public bool Selection;
+            public IWaveProvider Reader;
+            public IWavePlayer Output;
+            public Action Interrupt;
+            public Func<long> Position;
             public readonly TaskCompletionSource<bool> Stopped =
                 new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             public int Cleaned;
@@ -21,14 +24,41 @@ namespace DownloadSearchAudio
         private readonly SemaphoreSlim _transition = new SemaphoreSlim(1, 1);
         private Session _session;
         private int _requestId;
+        private bool _requestedSelection;
         private bool _disposed;
 
         public event Action<string, Exception> PlaybackFailed;
         public event Action<string, bool> PlaybackChanged;
+        public event Action<bool> SelectionChanged;
+        public event Action<Exception> SelectionFailed;
 
-        public async Task PlayAsync(string path)
+        public Task PlayAsync(string path) => PlayCoreAsync(path, () => new AudioFileReader(path), null);
+
+        public Task PlaySelectionAsync(string path, Func<IWaveProvider> open, Action<IWaveProvider> interrupt) =>
+            PlayCoreAsync(path, open, interrupt);
+
+        public double? SelectionPosition
         {
-            int requestId = Interlocked.Increment(ref _requestId);
+            get
+            {
+                lock (_sync)
+                {
+                    if (_session?.Position == null) return null;
+                    try { return (double)_session.Position() / _session.Reader.WaveFormat.AverageBytesPerSecond; }
+                    catch (InvalidOperationException) { return null; }
+                }
+            }
+        }
+
+        private async Task PlayCoreAsync(string path, Func<IWaveProvider> open, Action<IWaveProvider> interrupt)
+        {
+            bool selection = interrupt != null;
+            int requestId;
+            lock (_sync)
+            {
+                _requestedSelection = selection;
+                requestId = ++_requestId;
+            }
             await _transition.WaitAsync();
             try
             {
@@ -36,7 +66,8 @@ namespace DownloadSearchAudio
 
                 Session previous;
                 lock (_sync) previous = _session;
-                if (previous != null && string.Equals(previous.Path, path, StringComparison.OrdinalIgnoreCase)
+                if (!selection && previous != null && !previous.Selection
+                    && string.Equals(previous.Path, path, StringComparison.OrdinalIgnoreCase)
                     && previous.Output.PlaybackState == PlaybackState.Playing)
                     return;
 
@@ -50,20 +81,23 @@ namespace DownloadSearchAudio
                 }
                 if (!IsCurrent(requestId)) return;
 
-                AudioFileReader reader = await Task.Run(delegate { return new AudioFileReader(path); });
+                IWaveProvider reader = await Task.Run(open);
                 if (!IsCurrent(requestId))
                 {
-                    reader.Dispose();
+                    (reader as IDisposable)?.Dispose();
                     return;
                 }
 
-                WaveOut output = null;
+                IWavePlayer output = null;
                 Session session = null;
 
                 try
                 {
-                    output = new WaveOut();
-                    session = new Session { Path = path, Reader = reader, Output = output };
+                    var waveOut = new WaveOut();
+                    output = waveOut;
+                    session = new Session { Path = path, Selection = selection, Reader = reader, Output = output,
+                        Interrupt = selection ? () => interrupt(reader) : null,
+                        Position = selection ? waveOut.GetPosition : null };
                     output.PlaybackStopped += delegate(object sender, StoppedEventArgs args)
                     {
                         OnPlaybackStopped(session, args);
@@ -79,7 +113,7 @@ namespace DownloadSearchAudio
                         _session = session;
                     }
                     output.Play();
-                    PlaybackChanged?.Invoke(path, true);
+                    NotifyPlayback(session, true);
                 }
                 catch
                 {
@@ -94,14 +128,14 @@ namespace DownloadSearchAudio
                     else
                     {
                         if (output != null) try { output.Dispose(); } catch { }
-                        reader.Dispose();
+                        (reader as IDisposable)?.Dispose();
                     }
                     throw;
                 }
             }
             catch (Exception ex)
             {
-                if (IsCurrent(requestId)) PlaybackFailed?.Invoke(path, ex);
+                if (IsCurrent(requestId)) NotifyFailure(path, selection, ex);
             }
             finally
             {
@@ -109,16 +143,26 @@ namespace DownloadSearchAudio
             }
         }
 
-        public async Task StopAsync()
+        public Task StopAsync() => StopAsync(false);
+        public Task StopSelectionAsync() => StopAsync(true);
+
+        private async Task StopAsync(bool selection)
         {
-            Interlocked.Increment(ref _requestId);
+            int requestId;
+            lock (_sync)
+            {
+                if (_requestedSelection != selection) return;
+                requestId = ++_requestId;
+            }
             await _transition.WaitAsync();
             try
             {
+                if (!IsCurrent(requestId)) return;
                 Session current;
                 lock (_sync)
                 {
                     current = _session;
+                    if (current?.Selection != selection) return;
                     _session = null;
                 }
                 if (current != null) await StopSessionAsync(current);
@@ -141,17 +185,30 @@ namespace DownloadSearchAudio
                 if (ReferenceEquals(_session, session)) _session = null;
             }
             Cleanup(session);
-            PlaybackChanged?.Invoke(session.Path, false);
+            NotifyPlayback(session, false);
             if (args.Exception != null)
             {
                 bool report;
                 lock (_sync) report = !_disposed;
-                if (report) PlaybackFailed?.Invoke(session.Path, args.Exception);
+                if (report) NotifyFailure(session.Path, session.Selection, args.Exception);
             }
+        }
+
+        private void NotifyPlayback(Session session, bool playing)
+        {
+            if (session.Selection) SelectionChanged?.Invoke(playing);
+            else PlaybackChanged?.Invoke(session.Path, playing);
+        }
+
+        private void NotifyFailure(string path, bool selection, Exception error)
+        {
+            if (selection) SelectionFailed?.Invoke(error);
+            else PlaybackFailed?.Invoke(path, error);
         }
 
         private static async Task StopSessionAsync(Session session)
         {
+            session.Interrupt?.Invoke();
             try { session.Output.Stop(); }
             catch { Cleanup(session); }
 
@@ -163,7 +220,7 @@ namespace DownloadSearchAudio
         {
             if (Interlocked.Exchange(ref session.Cleaned, 1) != 0) return;
             try { session.Output.Dispose(); } catch { }
-            try { session.Reader.Dispose(); } catch { }
+            try { (session.Reader as IDisposable)?.Dispose(); } catch { }
             session.Stopped.TrySetResult(true);
         }
 
@@ -174,7 +231,7 @@ namespace DownloadSearchAudio
             {
                 if (_disposed) return;
                 _disposed = true;
-                Interlocked.Increment(ref _requestId);
+                ++_requestId;
                 current = _session;
                 _session = null;
             }

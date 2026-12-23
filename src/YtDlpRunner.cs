@@ -12,7 +12,7 @@ namespace DownloadSearchAudio
 {
     // Audio-only yt-dlp runner, adapted from YouTubeDownloader-Net10
     // src\YtDlpRunner.cs. Removed: quality ladder, video formats, diagnostics
-    // sink (a smaller DiagLog is used instead), self-update. Kept: process
+    // sink (a smaller DiagLog is used instead). Kept: process
     // environment (TEMP/TMP inside the portable data tree, DENO_DIR, PATH with
     // BaseDir first), piped UTF-8 output, taskkill /T /F cancel, progress
     // parsing, and the source project's cookie mechanism: the title probe and
@@ -184,10 +184,10 @@ namespace DownloadSearchAudio
             return sb.ToString();
         }
 
-        private static ProcessStartInfo BuildStartInfo(string arguments)
+        private static ProcessStartInfo BuildStartInfo(string arguments, string executable = null)
         {
             ProcessStartInfo psi = new ProcessStartInfo();
-            psi.FileName = AppPaths.YtExe;
+            psi.FileName = executable ?? AppPaths.YtExe;
             psi.Arguments = arguments;
             psi.WorkingDirectory = AppPaths.BaseDir;
             psi.UseShellExecute = false;
@@ -441,6 +441,7 @@ namespace DownloadSearchAudio
             DiagLog.Event("probe", "start: args=" + FormatArgs(args));
             try
             {
+                using (AppPaths.OpenYtLock(FileShare.ReadWrite))
                 using (Process p = Process.Start(BuildStartInfo(FormatArgs(args))))
                 {
                     StringBuilder so = new StringBuilder();
@@ -539,10 +540,17 @@ namespace DownloadSearchAudio
             return text != null && text.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        public static Task<YtRunResult> RunAsync(string[] args, Action<YtLine> onLine, Action<Process> onStarted)
+        public static async Task<YtRunResult> RunAsync(string[] args, Action<YtLine> onLine, Action<Process> onStarted)
+        {
+            using var useLock = AppPaths.OpenYtLock(FileShare.ReadWrite);
+            return await RunExecutableAsync(AppPaths.YtExe, args, onLine, onStarted).ConfigureAwait(false);
+        }
+
+        internal static Task<YtRunResult> RunExecutableAsync(
+            string executable, string[] args, Action<YtLine> onLine, Action<Process> onStarted)
         {
             Process proc = new Process();
-            proc.StartInfo = BuildStartInfo(FormatArgs(args));
+            proc.StartInfo = BuildStartInfo(FormatArgs(args), executable);
             proc.EnableRaisingEvents = true;
 
             TaskCompletionSource<YtRunResult> tcs = new TaskCompletionSource<YtRunResult>();
@@ -580,7 +588,12 @@ namespace DownloadSearchAudio
                 });
             };
 
-            proc.Start();
+            try { proc.Start(); }
+            catch
+            {
+                proc.Dispose();
+                throw;
+            }
             if (onStarted != null) onStarted(proc);
             proc.BeginOutputReadLine();
             proc.BeginErrorReadLine();

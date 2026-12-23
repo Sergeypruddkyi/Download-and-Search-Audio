@@ -5,12 +5,15 @@
 
 # Local screenshots and generated working files
 Assets/_shot_full.png
+/tests/Results/
 *.tmp
 *.bak
 
 # Local settings and generated diagnostics
 settings.ini
 settings.local.ini
+cookies.txt
+yt-dlp.lock
 *.log
 *.binlog
 

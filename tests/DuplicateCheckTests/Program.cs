@@ -25,11 +25,6 @@ namespace DuplicateCheckTests
             }
         }
 
-        private static void Cleanup(string dir)
-        {
-            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
-        }
-
         private static void TestAudioFileSearch(string root)
         {
             string folder = Path.Combine(root, "music-search");
@@ -101,11 +96,23 @@ namespace DuplicateCheckTests
 
         private static int Main()
         {
-            string root = Path.Combine(Path.GetTempPath(), "dsa-dup-tests-" + Guid.NewGuid().ToString("N").Substring(0, 8));
-            Cleanup(root);
-            Directory.CreateDirectory(root);
-            Console.WriteLine("Test root: " + root);
+            string root = Directory.CreateTempSubdirectory("dsa-dup-tests-").FullName;
+            try
+            {
+                Console.WriteLine("Test root: " + root);
+                RunTests(root);
+            }
+            finally
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            Console.WriteLine();
+            Console.WriteLine("PASSED=" + _passed + " FAILED=" + _failed);
+            return _failed == 0 ? 0 : 1;
+        }
 
+        private static void RunTests(string root)
+        {
             TestAudioFileSearch(root);
             TestAudioPreviewOpenFailure(root);
 
@@ -152,14 +159,22 @@ namespace DuplicateCheckTests
             string s5 = Path.Combine(root, "denied");
             Directory.CreateDirectory(s5);
             File.WriteAllBytes(Path.Combine(s5, "whatever.mp3"), new byte[] { 1 });
-            bool aclApplied = ApplyDenyListAcl(s5);
-            DuplicateCheckResult r5 = DuplicateCheck.CheckFolder(s5, "Me at the zoo", true);
-            if (aclApplied)
-                Check("S5 denied folder -> ScanError or FolderMissing (never NoMatches)",
-                    r5.Status == DuplicateCheckStatus.ScanError || r5.Status == DuplicateCheckStatus.FolderMissing);
+            if (ChangeDenyListAcl(s5, apply: true))
+            {
+                try
+                {
+                    DuplicateCheckResult r5 = DuplicateCheck.CheckFolder(s5, "Me at the zoo", true);
+                    Check("S5 denied folder -> ScanError or FolderMissing (never NoMatches)",
+                        r5.Status == DuplicateCheckStatus.ScanError || r5.Status == DuplicateCheckStatus.FolderMissing);
+                }
+                finally
+                {
+                    if (!ChangeDenyListAcl(s5, apply: false))
+                        throw new IOException("Could not remove the temporary ACL from " + s5);
+                }
+            }
             else
                 Console.WriteLine("SKIP  S5 (icacls unavailable)");
-            try { Cleanup(s5); } catch { }
 
             // --- Scenario 6: title with filesystem-invalid chars must be
             // normalized before comparing ("AC/DC: Back..." -> "ac dc back ...";
@@ -285,7 +300,7 @@ namespace DuplicateCheckTests
                 !YtDlpRunner.ShouldRetryTitleWithoutCookies(EngineFailureKind.Unknown, "sign in to confirm you're not a bot"));
 
             // --- CookieStore (names-only jar analysis on temporary jars).
-            string jarDir = Path.Combine(Path.GetTempPath(), "dsa-jar-tests-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string jarDir = Path.Combine(root, "jar");
             Directory.CreateDirectory(jarDir);
             string jar = Path.Combine(jarDir, "cookies.txt");
             Check("Store: absent jar -> HasUsableCookies=false", !CookieStore.HasUsableCookies());
@@ -329,7 +344,7 @@ namespace DuplicateCheckTests
                 && !File.Exists(clearJar) && !File.Exists(clearJar + ".tmp"));
             cc = CookieStore.ClearFiles(clearJar, jarDir);
             Check("Store: second clear -> NothingToRemove", cc.Status == CookieClearStatus.NothingToRemove);
-            string outside = Path.Combine(Path.GetTempPath(), "dsa-outside.jar");
+            string outside = Path.Combine(root, "outside.jar");
             File.WriteAllText(outside, "x");
             cc = CookieStore.ClearFiles(outside, jarDir);
             Check("Store: clear outside the store -> Refused, file intact",
@@ -343,26 +358,28 @@ namespace DuplicateCheckTests
                 !DiagnosticSanitizer.Sanitize("Cookie: __Secure-3PSID=topsecret")
                     .Contains("topsecret"));
 
-            Cleanup(jarDir);
-            try { File.Delete(outside); } catch { }
-            Cleanup(root);
-            Console.WriteLine();
-            Console.WriteLine("PASSED=" + _passed + " FAILED=" + _failed);
-            return _failed == 0 ? 0 : 1;
         }
 
-        private static bool ApplyDenyListAcl(string dir)
+        private static bool ChangeDenyListAcl(string dir, bool apply)
         {
             try
             {
-                var psi = new System.Diagnostics.ProcessStartInfo("icacls", "\"" + dir + "\" /deny *S-1-1-0:(S,RD)");
+                var psi = new System.Diagnostics.ProcessStartInfo("icacls");
+                psi.ArgumentList.Add(dir);
+                psi.ArgumentList.Add(apply ? "/deny" : "/remove:d");
+                psi.ArgumentList.Add(apply ? "*S-1-1-0:(S,RD)" : "*S-1-1-0");
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
                 using (var p = System.Diagnostics.Process.Start(psi))
                 {
-                    p.WaitForExit(10000);
+                    if (!p.WaitForExit(10000))
+                    {
+                        p.Kill();
+                        p.WaitForExit();
+                        return false;
+                    }
                     return p.ExitCode == 0;
                 }
             }

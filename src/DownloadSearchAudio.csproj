@@ -15,8 +15,9 @@
 
     <Product>Download and Search Audio</Product>
     <AssemblyTitle>Download and Search Audio</AssemblyTitle>
-    <Version>0.1.0</Version>
-    <InformationalVersion>0.1.0</InformationalVersion>
+    <Version>1.1.0</Version>
+    <InformationalVersion>$(Version)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
 
     <!-- Portable self-contained win-x64 publish (same scheme as YouTubeDownloader-Net10). -->
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(Publishing)' == 'true'">win-x64</RuntimeIdentifier>

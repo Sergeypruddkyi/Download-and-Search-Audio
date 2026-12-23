@@ -30,6 +30,22 @@ namespace DownloadSearchAudio
         public static string CookieFile { get { return Path.Combine(CookieDir, "cookies.txt"); } }
         public static string LogsDir { get { return Path.Combine(DataDir, "logs"); } }
 
+        // All app instances in the same portable directory share this lock.
+        // Ordinary yt-dlp processes take shared handles, the updater takes an exclusive handle.
+        internal static FileStream OpenYtLock(FileShare sharing)
+        {
+            Directory.CreateDirectory(DataDir);
+            try
+            {
+                return new FileStream(Path.Combine(DataDir, "yt-dlp.lock"),
+                    FileMode.OpenOrCreate, FileAccess.ReadWrite, sharing);
+            }
+            catch (IOException ex) when ((ex.HResult & 0xffff) == 32)
+            {
+                throw new IOException("yt-dlp is busy in another window. Try again when it finishes.", ex);
+            }
+        }
+
         // Per-run scratch dir handed to yt-dlp as TEMP/TMP so its PyInstaller
         // unpack stays inside the app's portable data tree (same scheme as the
         // source project). One session per process run.
